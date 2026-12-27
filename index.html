@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Vice City 3D Web</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body { overflow: hidden; background: #0a0a12; font-family: Arial, sans-serif; }
+    #hud {
+      position: fixed; top: 14px; left: 14px; right: 14px; z-index: 10;
+      display: flex; justify-content: space-between; color: #fff; pointer-events: none;
+      text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+    }
+    .panel { background: rgba(15, 18, 30, 0.72); padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(255,105,180,0.4); }
+    #mission { color: #ff77c8; font-weight: bold; margin-bottom: 4px; }
+    #joy-zone {
+      position: fixed; bottom: 26px; left: 26px; width: 96px; height: 96px; z-index: 20;
+      border-radius: 50%; background: rgba(255,255,255,0.12); border: 2px solid rgba(255,255,255,0.35);
+      touch-action: none;
+    }
+    #joy-stick {
+      position: absolute; top: 30px; left: 30px; width: 36px; height: 36px;
+      border-radius: 50%; background: rgba(255, 119, 200, 0.85); pointer-events: none;
+    }
+    #fire-btn {
+      position: fixed; bottom: 32px; right: 28px; width: 76px; height: 76px; z-index: 20;
+      border-radius: 50%; background: radial-gradient(circle, #ff477e, #b5179e);
+      border: 2px solid #fff; color: #fff; font-weight: bold; font-size: 13px;
+      display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 16px rgba(255,71,126,0.6);
+    }
+    #fire-btn:active { transform: scale(0.92); }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div class="panel">
+      <div id="mission">Миссия 1: Доберись до розового маркера у клуба</div>
+      <div id="hint">Поворот камеры: тяни экран пальцем / мышью</div>
+    </div>
+    <div class="panel">
+      <div>Деньги: $<span id="money">500</span></div>
+      <div>Розыск: <span id="stars">☆☆☆☆☆</span></div>
+    </div>
+  </div>
+  <div id="joy-zone"><div id="joy-stick"></div></div>
+  <div id="fire-btn">ОГОНЬ</div>
+  <script src="https:// cloudflare.com"></script>
+  <script>
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1b1438);
+    scene.fog = new THREE.FogExp2(0x1b1438, 0.008);
+    const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 500);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    document.body.appendChild(renderer.domElement);
+    function makeDetailTexture(base1, base2, noiseCount, size = 1024) {
+      const c = document.createElement('canvas');
+      c.width = c.height = size;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = base1;
+      ctx.fillRect(0, 0, size, size);
+      for (let i = 0; i < noiseCount; i++) {
+        ctx.fillStyle = Math.random() > 0.5 ? base2 : 'rgba(255,255,255,0.06)';
+        ctx.fillRect(Math.random() * size, Math.random() * size, 3, 3);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(18, 18);
+      tex.anisotropy = 8;
+      return tex;
+    }
+
+    const hemiLight = new THREE.HemisphereLight(0xffb3e6, 0x243b24, 1.1);
+    scene.add(hemiLight);
+    const dirLight = new THREE.DirectionalLight(0xfff1d6, 1.5);
+    dirLight.position.set(45, 70, 35);
+    dirLight.castShadow = true;
+    scene.add(dirLight);
+
+    const groundGeo = new THREE.PlaneGeometry(260, 260, 96, 96);
+    groundGeo.rotateX(-Math.PI / 2);
+    const pos = groundGeo.attributes.position;
+    function getTerrainY(x, z) {
+      const distRoad = Math.min(Math.abs(x), Math.abs(z));
+      if (distRoad < 9) return 0;
+      return (Math.sin(x * 0.08) * Math.cos(z * 0.08) * 1.4 + Math.sin(x * 0.21 + z * 0.17) * 0.35);
+    }
+    for (let i = 0; i < pos.count; i++) {
+      pos.setY(i, getTerrainY(pos.getX(i), pos.getZ(i)));
+    }
+    groundGeo.computeVertexNormals();
+    const groundMat = new THREE.MeshStandardMaterial({
+      map: makeDetailTexture('#2b4a2f', '#1d3320', 45000), roughness: 0.9
+    });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    const roadMat = new THREE.MeshStandardMaterial({
+      map: makeDetailTexture('#262830', '#16171c', 50000), roughness: 0.75
+    });
+    const road1 = new THREE.Mesh(new THREE.PlaneGeometry(14, 260), roadMat);
+    road1.rotation.x = -Math.PI / 2; road1.position.y = 0.03; road1.receiveShadow = true;
+    const road2 = road1.clone(); road2.rotation.z = Math.PI / 2;
+    scene.add(road1, road2);
+    function createHumanCharacter() {
+      const group = new THREE.Group();
+      const skin = new THREE.MeshStandardMaterial({ color: 0xe0a988, roughness: 0.55 });
+      const shirt = new THREE.MeshStandardMaterial({ color: 0x00d4ff, roughness: 0.65 });
+      const pants = new THREE.MeshStandardMaterial({ color: 0x1e2538, roughness: 0.8 });
+      const hairMat = new THREE.MeshStandardMaterial({ color: 0x1c1410, roughness: 0.7 });
+
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.26, 0.52, 12, 20), shirt);
+      torso.position.y = 1.18; torso.scale.set(1.15, 1, 0.75); torso.castShadow = true;
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 24, 24), skin);
+      head.position.y = 1.72; head.scale.set(0.92, 1.08, 0.96); head.castShadow = true;
+      const hair = new THREE.Mesh(new THREE.SphereGeometry(0.195, 20, 20, 0, Math.PI * 2, 0, Math.PI * 0.55), hairMat);
+      hair.position.set(0, 1.74, -0.01);
+
+      function makeLimb(r, len, mat, x, y) {
+        const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 10, 16), mat);
+        m.position.set(x, y, 0); m.castShadow = true;
+        return m;
+      }
+      const legL = makeLimb(0.095, 0.68, pants, -0.13, 0.46);
+      const legR = makeLimb(0.095, 0.68, pants, 0.13, 0.46);
+      const armL = makeLimb(0.075, 0.52, skin, -0.35, 1.16);
+      const armR = makeLimb(0.075, 0.52, skin, 0.35, 1.16);
+      const gun = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 0.28), new THREE.MeshStandardMaterial({ color: 0x222222 }));
+      gun.position.set(0, -0.26, 0.12);
+      armR.add(gun);
+
+      group.add(torso, head, hair, legL, legR, armL, armR);
+      group.userData = { legL, legR, armL, armR };
+      return group;
+    }
+
+    const player = createHumanCharacter();
+    scene.add(player);
+
+    const bldgTex = makeDetailTexture('#f2c6de', '#d896ba', 30000);
+    const buildings = [];
+    for (let i = 0; i < 18; i++) {
+      const bx = (i % 2 === 0 ? 1 : -1) * (18 + (i % 3) * 18);
+      const bz = -80 + i * 10;
+      if (Math.abs(bz) < 14) continue;
+      const h = 10 + (i % 5) * 4;
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 6.2, h, 16), new THREE.MeshStandardMaterial({ map: bldgTex }));
+      mesh.position.set(bx, getTerrainY(bx, bz) + h / 2 - 0.5, bz);
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      scene.add(mesh); buildings.push(mesh);
+    }
+
+    const marker = new THREE.Mesh(
+      new THREE.TorusGeometry(1.4, 0.15, 12, 32),
+      new THREE.MeshBasicMaterial({ color: 0xff2a9d })
+    );
+    marker.rotation.x = Math.PI / 2;
+    marker.position.set(0, 0.2, -32);
+    scene.add(marker);
+    let camYaw = Math.PI, camPitch = 0.32, isDragging = false, prevX = 0, prevY = 0;
+    let joyVec = { x: 0, y: 0 }, bullets = [], enemies = [], missionStep = 1, money = 500, walkTime = 0;
+
+    function spawnTarget(x, z) {
+      const e = createHumanCharacter();
+      e.position.set(x, getTerrainY(x, z), z);
+      scene.add(e); enemies.push(e);
+    }
+
+    const joyZone = document.getElementById('joy-zone'), joyStick = document.getElementById('joy-stick');
+    joyZone.addEventListener('pointermove', e => {
+      if (e.buttons === 0 && e.pointerType === 'mouse') return;
+      const r = joyZone.getBoundingClientRect();
+      const dx = Math.max(-30, Math.min(30, e.clientX - (r.left + 48)));
+      const dy = Math.max(-30, Math.min(30, e.clientY - (r.top + 48)));
+      joyStick.style.transform = `translate(${dx}px, ${dy}px)`;
+      joyVec = { x: dx / 30, y: dy / 30 };
+    });
+    joyZone.addEventListener('pointerup', () => { joyStick.style.transform = ''; joyVec = { x: 0, y: 0 }; });
+
+    window.addEventListener('pointerdown', e => { if (e.target === renderer.domElement) { isDragging = true; prevX = e.clientX; prevY = e.clientY; } });
+    window.addEventListener('pointerup', () => isDragging = false);
+    window.addEventListener('pointermove', e => {
+      if (!isDragging) return;
+      camYaw -= (e.clientX - prevX) * 0.007;
+      camPitch = Math.max(0.08, Math.min(1.25, camPitch + (e.clientY - prevY) * 0.006));
+      prevX = e.clientX; prevY = e.clientY;
+    });
+
+    document.getElementById('fire-btn').addEventListener('pointerdown', () => {
+      const b = new THREE.Mesh(new THREE.SphereGeometry(0.12), new THREE.MeshBasicMaterial({ color: 0xffe600 }));
+      b.position.copy(player.position).add(new THREE.Vector3(0, 1.25, 0));
+      const dir = new THREE.Vector3(Math.sin(player.rotation.y), 0, Math.cos(player.rotation.y));
+      bullets.push({ mesh: b, dir, life: 60 });
+      scene.add(b);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const speed = 0.14;
+      const moveLen = Math.hypot(joyVec.x, joyVec.y);
+      if (moveLen > 0.05) {
+        const angle = camYaw + Math.atan2(joyVec.x, joyVec.y);
+        player.rotation.y = angle;
+        player.position.x += Math.sin(angle) * speed * moveLen;
+        player.position.z += Math.cos(angle) * speed * moveLen;
+        walkTime += 0.18;
+        player.userData.legL.rotation.x = Math.sin(walkTime) * 0.6;
+        player.userData.legR.rotation.x = -Math.sin(walkTime) * 0.6;
+      }
+      const groundY = getTerrainY(player.position.x, player.position.z);
+      player.position.y = groundY;
+
+      bullets.forEach((b, i) => {
+        b.mesh.position.addScaledVector(b.dir, 0.75);
+        enemies.forEach((en, ei) => {
+          if (b.mesh.position.distanceTo(en.position.clone().add(new THREE.Vector3(0, 1, 0))) < 0.8) {
+            scene.remove(en); enemies.splice(ei, 1); money += 250;
+            document.getElementById('money').textContent = money;
+            document.getElementById('stars').textContent = '★★☆☆☆';
+          }
+        });
+        if (--b.life <= 0) { scene.remove(b.mesh); bullets.splice(i, 1); }
+      });
+
+      if (missionStep === 1 && player.position.distanceTo(marker.position) < 2.2) {
+        missionStep = 2; marker.position.set(24, getTerrainY(24, 24) + 0.2, 24);
+        document.getElementById('mission').textContent = 'Миссия 2: Устрани конкурентов у восточного квартала';
+        spawnTarget(22, 20); spawnTarget(26, 22);
+      } else if (missionStep === 2 && enemies.length === 0) {
+        missionStep = 3;
+        document.getElementById('mission').textContent = 'Сюжет пройден! Свободный режим Вайс-Сити';
+      }
+
+      const camDist = 5.2;
+      const cx = player.position.x - Math.sin(camYaw) * Math.cos(camPitch) * camDist;
+      const cz = player.position.z - Math.cos(camYaw) * Math.cos(camPitch) * camDist;
+      const minCamY = getTerrainY(cx, cz) + 0.6;
+      const cy = Math.max(minCamY, player.position.y + 1.4 + Math.sin(camPitch) * camDist);
+      camera.position.set(cx, cy, cz);
+      camera.lookAt(player.position.x, player.position.y + 1.3, player.position.z);
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body>
+</html>
